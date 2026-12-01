@@ -1,5 +1,6 @@
 package com.github.kr328.clash.design
 
+import com.github.kr328.clash.design.store.UiStore
 import android.content.Context
 import android.view.View
 import androidx.appcompat.app.AlertDialog
@@ -79,14 +80,18 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
         }
     }
 
-    suspend fun showAbout(versionName: String) {
+    suspend fun showAbout(versionName: String, store: UiStore, checkForUpdate: () -> Unit) {
         withContext(Dispatchers.Main) {
             val binding = DesignAboutBinding.inflate(context.layoutInflater).apply {
                 this.versionName = versionName
+                autoUpdate.isChecked = store.autoUpdate
+                autoUpdate.setOnCheckedChangeListener { _, enabled -> store.autoUpdate = enabled }
             }
 
             AlertDialog.Builder(context)
                 .setView(binding.root)
+                .setPositiveButton(R.string.update_check) { _, _ -> checkForUpdate() }
+                .setNegativeButton(android.R.string.cancel, null)
                 .show()
         }
     }

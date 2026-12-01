@@ -90,7 +90,7 @@ class MainActivity : BaseActivity<MainDesign>() {
                         MainDesign.Request.OpenHelp ->
                             startActivity(HelpActivity::class.intent)
                         MainDesign.Request.OpenAbout ->
-                            design.showAbout(queryAppVersionName())
+                            design.showAbout(queryAppVersionName(), uiStore) { updater.check(automatic = false) }
                     }
                 }
                 ticker.onReceive {
