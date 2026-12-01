@@ -22,7 +22,7 @@ class AppSettingsDesign(
     onHideIconChange: (hide: Boolean) -> Unit,
 ) : Design<AppSettingsDesign.Request>(context) {
     enum class Request {
-        ReCreateAllActivities
+        CheckUpdate, ReCreateAllActivities
     }
 
     private val binding = DesignSettingsCommonBinding
@@ -47,6 +47,13 @@ class AppSettingsDesign(
                 title = R.string.auto_restart,
                 summary = R.string.allow_clash_auto_restart,
             )
+
+            category(R.string.github_updates)
+            switch(value = uiStore::autoUpdate, icon = R.drawable.ic_baseline_update,
+                title = R.string.update_auto, summary = R.string.update_auto_summary)
+            clickable(title = R.string.update_check, icon = R.drawable.ic_baseline_cloud_download) {
+                clicked { requests.trySend(Request.CheckUpdate) }
+            }
 
             category(R.string.interface_)
 

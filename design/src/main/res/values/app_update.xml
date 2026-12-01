@@ -1,0 +1,15 @@
+<resources>
+    <string name="github_updates">GitHub updates</string>
+    <string name="update_auto">Automatic updates</string>
+    <string name="update_auto_summary">Check when opening the app, up to once a day. Download on unmetered networks and ask before installing.</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking GitHub…</string>
+    <string name="update_current">This version (%1$s) is up to date.</string>
+    <string name="update_available">Hotspot %1$s is available</string>
+    <string name="update_download">Download update</string>
+    <string name="update_downloading">Downloading and verifying the update…</string>
+    <string name="update_install">Install update</string>
+    <string name="update_failed">Update failed: %1$s</string>
+    <string name="update_invalid">The package could not be verified.</string>
+    <string name="update_permission">Allow this app to install updates in Android settings.</string>
+</resources>

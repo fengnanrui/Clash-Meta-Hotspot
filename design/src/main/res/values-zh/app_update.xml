@@ -1,0 +1,15 @@
+<resources>
+    <string name="github_updates">GitHub 应用更新</string>
+    <string name="update_auto">自动更新</string>
+    <string name="update_auto_summary">打开首页时检查新版本，每天最多检查一次。在非计费网络下自动下载，安装前由你确认。</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_checking">正在检查 GitHub…</string>
+    <string name="update_current">当前版本（%1$s）已是最新版。</string>
+    <string name="update_available">发现 Hotspot %1$s</string>
+    <string name="update_download">下载更新</string>
+    <string name="update_downloading">正在下载并校验更新…</string>
+    <string name="update_install">安装更新</string>
+    <string name="update_failed">更新失败：%1$s</string>
+    <string name="update_invalid">安装包校验失败。</string>
+    <string name="update_permission">请在系统设置中允许此应用安装更新。</string>
+</resources>

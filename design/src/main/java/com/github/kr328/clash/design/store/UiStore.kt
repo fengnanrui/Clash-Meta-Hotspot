@@ -16,6 +16,8 @@ class UiStore(context: Context) {
             .asStoreProvider()
     )
 
+    var autoUpdate by store.boolean(key = "github_auto_update", defaultValue = true)
+
     var enableVpn: Boolean by store.boolean(
         key = "enable_vpn",
         defaultValue = true

@@ -12,6 +12,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 
 class AppSettingsActivity : BaseActivity<AppSettingsDesign>(), Behavior {
+    private val updater by lazy { GithubUpdater(this) }
+
     override suspend fun main() {
         val design = AppSettingsDesign(
             this,
@@ -34,8 +36,9 @@ class AppSettingsActivity : BaseActivity<AppSettingsDesign>(), Behavior {
                     }
                 }
                 design.requests.onReceive {
-                    ApplicationObserver.createdActivities.forEach {
-                        it.recreate()
+                    when (it) {
+                        AppSettingsDesign.Request.CheckUpdate -> updater.check(automatic = false)
+                        AppSettingsDesign.Request.ReCreateAllActivities -> ApplicationObserver.createdActivities.forEach { it.recreate() }
                     }
                 }
             }

@@ -33,6 +33,13 @@ import com.github.kr328.clash.design.R as DesignR
 class MainActivity : BaseActivity<MainDesign>() {
     private val serviceStore by lazy { ServiceStore(this) }
 
+    private val updater by lazy { GithubUpdater(this) }
+
+    override fun onResume() {
+        super.onResume()
+        if (uiStore.autoUpdate) updater.check(automatic = true)
+    }
+
     override suspend fun main() {
         val design = MainDesign(this)
 
