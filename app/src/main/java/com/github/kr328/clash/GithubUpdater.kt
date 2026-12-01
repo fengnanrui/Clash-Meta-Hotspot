@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.IOException
 import java.io.File
 import java.net.URL
 import java.security.MessageDigest
@@ -33,51 +34,75 @@ import javax.net.ssl.HttpsURLConnection
 internal class GithubUpdater(private val activity: BaseActivity<*>) {
     private val prefs = activity.getSharedPreferences("github_update", Context.MODE_PRIVATE)
     private var job: Job? = null
+    private var automaticJob: Job? = null
     private val visible get() = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
     private data class Release(val version: String, val name: String, val size: Long, val digest: String)
 
     fun check(automatic: Boolean) {
+        if (!automatic) {
+            automaticJob?.cancel()
+            if (job?.isActive == true) return
+            val selected = prefs.getStringSet("mirrors", MIRRORS.toSet()).orEmpty()
+            val checked = BooleanArray(MIRRORS.size) { MIRRORS[it] in selected }
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.update_choose_routes)
+                .setMultiChoiceItems(MIRRORS.toTypedArray(), checked) { _, index, enabled -> checked[index] = enabled }
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.update_check) { _, _ ->
+                    val mirrors = MIRRORS.filterIndexed { index, _ -> checked[index] }
+                    prefs.edit().putStringSet("mirrors", mirrors.toSet()).apply()
+                    startCheck(false, mirrors + DIRECT)
+                }.show()
+            return
+        }
         if (job?.isActive == true) return
         val now = System.currentTimeMillis()
-        if (automatic && now - prefs.getLong("checked", 0L) in 0 until TimeUnit.DAYS.toMillis(1)) return
-        if (automatic && now - prefs.getLong("attempt", 0L) in 0 until TimeUnit.MINUTES.toMillis(15)) return
-        if (automatic) prefs.edit().putLong("attempt", now).apply()
-        runTask(reportErrors = !automatic) {
-            if (!automatic) toast(activity.getString(R.string.update_checking))
+        if (now - prefs.getLong("checked", 0L) in 0 until TimeUnit.DAYS.toMillis(1)) return
+        if (now - prefs.getLong("attempt", 0L) in 0 until TimeUnit.MINUTES.toMillis(15)) return
+        prefs.edit().putLong("attempt", now).apply()
+        startCheck(true, listOf(DIRECT) + MIRRORS)
+        automaticJob = job
+    }
+
+    private fun startCheck(automatic: Boolean, routes: List<String>) {
+        runTask {
             val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName!!
-            val release = withContext(Dispatchers.IO) { latest(installed) }
+            val progress = if (automatic) null else progressDialog(R.string.update_checking)
+            val release = try {
+                withContext(Dispatchers.IO) {
+                    tryRoutes(routes, progress) { route -> latest(installed, route) }
+                }
+            } finally {
+                progress?.dismiss()
+            }
             if (!visible) return@runTask
             if (release == null) {
-                prefs.edit().putLong("checked", now).apply()
+                prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
                 if (!automatic) toast(activity.getString(R.string.update_current, installed))
                 return@runTask
             }
             val network = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             if (automatic && !network.isActiveNetworkMetered) {
-                val file = download(release)
-                if (visible) offer(release, file)
+                val file = download(release, routes, null)
+                if (visible) offer(release, file, routes)
             } else {
-                offer(release, null)
+                offer(release, null, routes)
             }
         }
     }
 
-    private fun offer(release: Release, ready: File?) {
+    private fun offer(release: Release, ready: File?, routes: List<String>) {
         prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
         AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.update_available, release.version))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(if (ready == null) R.string.update_download else R.string.update_install) { _, _ ->
-                runTask(reportErrors = true) {
+                runTask {
                     val apk = if (ready != null && ready.isFile) ready else {
-                        val progress = AlertDialog.Builder(activity)
-                            .setMessage(R.string.update_downloading)
-                            .setNegativeButton(android.R.string.cancel) { _, _ -> job?.cancel() }
-                            .setOnCancelListener { job?.cancel() }
-                            .show()
+                        val progress = progressDialog(R.string.update_downloading)
                         try {
-                            download(release)
+                            download(release, routes, progress)
                         } finally {
                             progress.dismiss()
                         }
@@ -87,21 +112,62 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
             }.show()
     }
 
-    private fun runTask(reportErrors: Boolean, task: suspend () -> Unit) {
+    private fun runTask(task: suspend () -> Unit) {
         job = activity.launch {
             try {
                 task()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (visible && reportErrors) toast(activity.getString(R.string.update_failed, e.localizedMessage))
+                if (visible) {
+                    AlertDialog.Builder(activity)
+                        .setMessage(activity.getString(R.string.update_failed, e.localizedMessage))
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
             }
         }
     }
 
-    private fun latest(installed: String): Release? {
-        val data = request("https://api.github.com/repos/$REPO/releases/latest") { connection ->
-            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+    private fun progressDialog(message: Int): AlertDialog = AlertDialog.Builder(activity)
+        .setMessage(message)
+        .setNegativeButton(android.R.string.cancel) { _, _ -> job?.cancel() }
+        .setOnCancelListener { job?.cancel() }
+        .show()
+
+    private suspend fun <T> tryRoutes(
+        routes: List<String>, progress: AlertDialog?, attempt: (String) -> T
+    ): T {
+        for ((index, route) in routes.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            if (progress != null) withContext(Dispatchers.Main) {
+                progress.setMessage(activity.getString(R.string.update_try_route, index + 1, routes.size, route))
+            }
+            try {
+                return attempt(route)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                android.util.Log.w("GithubUpdater", "Update via $route failed", e)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        throw IOException(activity.getString(R.string.update_routes_failed))
+    }
+
+    private fun latest(installed: String, route: String): Release? {
+        val data = request(route, "https://api.github.com/repos/$REPO/releases/latest") { connection ->
+            val json = StringBuilder()
+            connection.inputStream.bufferedReader().use { reader ->
+                val chunk = CharArray(4096)
+                while (true) {
+                    val count = reader.read(chunk)
+                    if (count < 0) break
+                    require(json.length + count <= 1024 * 1024)
+                    json.append(chunk, 0, count)
+                }
+            }
+            JSONObject(json.toString())
         }
         require(!data.getBoolean("draft") && !data.getBoolean("prerelease"))
         val tag = data.getString("tag_name")
@@ -114,11 +180,11 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
         val asset = (0 until assets.length()).map { assets.getJSONObject(it) }.single { it.getString("name") == name }
         val digest = asset.getString("digest").removePrefix("sha256:")
         require(digest.matches(Regex("[a-f0-9]{64}")))
-        return Release(version, name, asset.getLong("size").also { require(it > 0) }, digest)
+        return Release(version, name, asset.getLong("size").also { require(it in 1L..(512L * 1024 * 1024)) }, digest)
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun download(release: Release): File = withContext(Dispatchers.IO) {
+    private suspend fun download(release: Release, routes: List<String>, progress: AlertDialog?): File = withContext(Dispatchers.IO) {
         downloadLock.withLock {
             val directory = File(activity.cacheDir, "updates").apply { mkdirs() }
             val file = File(directory, "${release.digest}.apk")
@@ -144,21 +210,24 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
             val temp = File.createTempFile("download-", ".apk", directory)
             try {
                 val context = currentCoroutineContext()
-                request("https://github.com/$REPO/releases/download/v${release.version}/${release.name}") { conn ->
-                    conn.inputStream.use { input -> temp.outputStream().use { output ->
-                        val buffer = ByteArray(65536)
-                        var total = 0L
-                        while (true) {
-                            context.ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count
-                            require(total <= release.size)
-                            output.write(buffer, 0, count)
-                        }
-                    } }
+                tryRoutes(routes, progress) { route ->
+                    request(route, "https://github.com/$REPO/releases/download/v${release.version}/${release.name}") { conn ->
+                        conn.inputStream.use { input -> temp.outputStream().use { output ->
+                            val buffer = ByteArray(65536)
+                            var total = 0L
+                            while (true) {
+                                context.ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                require(total <= release.size)
+                                output.write(buffer, 0, count)
+                            }
+                        } }
+                    }
+                    check(verified(temp)) { activity.getString(R.string.update_invalid) }
                 }
-                check(verified(temp) && temp.renameTo(file)) { activity.getString(R.string.update_invalid) }
+                check(temp.renameTo(file)) { activity.getString(R.string.update_invalid) }
                 directory.listFiles()?.filter { it != file && it.extension == "apk" }?.forEach { it.delete() }
                 file
             } finally {
@@ -181,10 +250,11 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
 
     private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
 
-    private fun <T> request(url: String, read: (HttpsURLConnection) -> T): T {
-        val connection = URL(url).openConnection() as HttpsURLConnection
+    private fun <T> request(route: String, url: String, read: (HttpsURLConnection) -> T): T {
+        val address = if (route == DIRECT) url else "https://$route/$url"
+        val connection = URL(address).openConnection() as HttpsURLConnection
         try {
-            connection.connectTimeout = 15000
+            connection.connectTimeout = 10000
             connection.readTimeout = 30000
             connection.setRequestProperty("User-Agent", "Clash-Meta-Hotspot")
             check(connection.responseCode == 200) { "GitHub HTTP ${connection.responseCode}" }
@@ -195,6 +265,8 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
     }
 
     companion object {
+        private const val DIRECT = "GitHub"
+        private val MIRRORS = listOf("gh-proxy.com", "hk.gh-proxy.org", "gh-proxy.org")
         private const val REPO = "fengnanrui/Clash-Meta-Hotspot"
         private val downloadLock = Mutex()
     }

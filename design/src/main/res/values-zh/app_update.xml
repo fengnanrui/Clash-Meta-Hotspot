@@ -12,4 +12,7 @@
     <string name="update_failed">更新失败：%1$s</string>
     <string name="update_invalid">安装包校验失败。</string>
     <string name="update_permission">请在系统设置中允许此应用安装更新。</string>
+    <string name="update_choose_routes">优先尝试的加速线路（可多选）</string>
+    <string name="update_try_route">正在尝试第 %1$d/%2$d 条线路 · %3$s</string>
+    <string name="update_routes_failed">所选线路和 GitHub 直连均失败，请稍后重试。</string>
 </resources>

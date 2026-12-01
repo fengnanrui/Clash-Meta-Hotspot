@@ -12,4 +12,7 @@
     <string name="update_failed">Update failed: %1$s</string>
     <string name="update_invalid">The package could not be verified.</string>
     <string name="update_permission">Allow this app to install updates in Android settings.</string>
+    <string name="update_choose_routes">Preferred download mirrors</string>
+    <string name="update_try_route">Trying route %1$d of %2$d · %3$s</string>
+    <string name="update_routes_failed">All selected routes and GitHub failed. Please try again later.</string>
 </resources>
