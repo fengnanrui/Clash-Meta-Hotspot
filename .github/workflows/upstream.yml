@@ -78,6 +78,18 @@ jobs:
           gradle-version: '8.11.1'
           cache-read-only: true
       - run: python3 -m unittest discover -s tests -v
+      - name: Prefer the Google mirror when resolving Maven Central dependencies
+        run: |
+          init="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init"
+          cat > "$init/hotspot-mirror.gradle" <<'EOF'
+          gradle.beforeProject { project ->
+              [project.buildscript.repositories, project.repositories].each { repos ->
+                  repos.google()
+                  repos.maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+              }
+          }
+          EOF
       - name: Prepare Android SDK and patched Go
         env:
           GH_TOKEN: ${{ github.token }}
