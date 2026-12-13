@@ -48,6 +48,24 @@ tethered_interfaces() {
 }
 ipt() { iptables -w 3 "$@"; }
 ip6t() { ip6tables -w 3 "$@"; }
+# Compare only session-owned state. -S excludes changing traffic counters.
+sharing_state() {
+    ip -4 route show table "$TABLE" 2>/dev/null || return 1
+    ip -4 rule show | grep -E "(lookup|table)[[:space:]]+$TABLE([[:space:]]|$)" || return 1
+    ipt -S "$F" && ipt -t nat -S "$N" && ipt -t nat -S "$D" && ip6t -S "$V6" &&
+        ipt -C FORWARD -j "$F" && ipt -t nat -C POSTROUTING -j "$N" &&
+        ipt -t nat -C PREROUTING -j "$D" && ip6t -C FORWARD -j "$V6"
+}
+ensure_chains() {
+    ipt -S "$F" >/dev/null 2>&1 || ipt -N "$F"
+    ipt -t nat -S "$N" >/dev/null 2>&1 || ipt -t nat -N "$N"
+    ipt -t nat -S "$D" >/dev/null 2>&1 || ipt -t nat -N "$D"
+    ip6t -S "$V6" >/dev/null 2>&1 || ip6t -N "$V6"
+    ipt -C FORWARD -j "$F" 2>/dev/null || ipt -I FORWARD 1 -j "$F"
+    ipt -t nat -C POSTROUTING -j "$N" 2>/dev/null || ipt -t nat -I POSTROUTING 1 -j "$N"
+    ipt -t nat -C PREROUTING -j "$D" 2>/dev/null || ipt -t nat -I PREROUTING 1 -j "$D"
+    ip6t -C FORWARD -j "$V6" 2>/dev/null || ip6t -I FORWARD 1 -j "$V6"
+}
 clear_routes() {
     for entry in $NETWORKS; do
         ip -4 rule del priority "$PRIORITY" iif "${entry%%:*}" lookup "$TABLE" 2>/dev/null || true
@@ -111,14 +129,8 @@ if echo "$existing_rules" | grep -Eq "(lookup|table)[[:space:]]+$TABLE([[:space:
 fi
 OLD_OFFLOAD=$(settings get global tether_offload_disabled)
 OWNED=1
-ipt -N "$F"
-ipt -t nat -N "$N"
-ipt -t nat -N "$D"
-ip6t -N "$V6"
-ipt -I FORWARD 1 -j "$F"
-ipt -t nat -I POSTROUTING 1 -j "$N"
-ipt -t nat -I PREROUTING 1 -j "$D"
-ip6t -I FORWARD 1 -j "$V6"
+TICKS=0
+EXPECTED=""
 settings put global tether_offload_disabled 1
 say "Waiting for hotspot / 等待热点；若热点已经开启，请关闭后重新开启热点"
 LAST=""
@@ -142,7 +154,17 @@ while [ -f "$LEASE" ] && kill -0 "$OWNER_PID" 2>/dev/null; do
         READY="$READY $i:$cidr"
     done
     KEY="$NEXT_TUN:$READY"
+    TICKS=$((TICKS + 1))
+    if [ "$TICKS" -ge 5 ] && [ "$KEY" = "$LAST" ] && [ -n "$EXPECTED" ]; then
+        TICKS=0
+        if ! current=$(sharing_state 2>/dev/null) || [ "$current" != "$EXPECTED" ]; then
+            LAST=""
+        fi
+    fi
     if [ "$KEY" != "$LAST" ]; then
+        TICKS=0
+        EXPECTED=""
+        ensure_chains
         clear_routes
         ipt -F "$F"; ipt -t nat -F "$N"; ipt -t nat -F "$D"; ip6t -F "$V6"
         NETWORKS=$READY
@@ -169,6 +191,7 @@ while [ -f "$LEASE" ] && kill -0 "$OWNER_PID" 2>/dev/null; do
                 ip -4 rule add priority "$PRIORITY" iif "$i" lookup "$TABLE"
                 ip -4 rule add priority "$PRIORITY" iif "$TUN" to "$CIDR" lookup "$TABLE"
             done
+            EXPECTED=$(sharing_state) || fail "cannot verify sharing rules"
             say "Rules installed / 共享规则已启用: $NETWORKS -> $TUN (IPv4). 请用连接设备验证出口 IP"
         else
             say "Waiting for VPN/hotspot / 等待 VPN 或热点接口"

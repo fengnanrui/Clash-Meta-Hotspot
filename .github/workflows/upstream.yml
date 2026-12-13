@@ -1,0 +1,88 @@
+name: Check upstream stable release
+
+on:
+  schedule:
+    - cron: '27 21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-stable
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.merge.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Stage each new upstream release only once
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=MetaCubeX/ClashMetaForAndroid
+          if ! tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name); then
+            echo "::warning::Upstream API unavailable. Check again tomorrow."
+            exit 0
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::warning::Unexpected tag format"; exit 0; }
+          branch="codex/upstream-$tag"
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            echo "$tag already staged"
+            exit 0
+          fi
+          if ! git fetch --no-tags "https://github.com/$repo.git" "refs/tags/$tag"; then
+            echo "::warning::Upstream fetch unavailable. Check again tomorrow."
+            exit 0
+          fi
+          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            echo "$tag already included in main"
+            exit 0
+          fi
+          # Reserve the branch before merging so conflicts and build failures do not repeat daily.
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          bash .github/merge-upstream.sh "$upstream"
+          git push origin "HEAD:refs/heads/$branch"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  test:
+    needs: sync
+    if: needs.sync.outputs.revision != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.revision }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - run: python3 -m unittest discover -s tests -v
+      - name: Prepare Android SDK and patched Go
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/prepare-android.sh
+      - name: Test and build without release credentials
+        env:
+          GOTOOLCHAIN: local
+        run: gradle --no-daemon :app:testMetaReleaseUnitTest :app:assembleMetaRelease -PtargetAbis=arm64-v8a --max-workers=2

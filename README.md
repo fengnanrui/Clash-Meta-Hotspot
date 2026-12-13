@@ -2,22 +2,31 @@
 
 基于 **MetaCubeX/ClashMetaForAndroid** 的非官方 Android 修改版，面向已 root 手机，研究将 Clash VPN 网络共享给手机热点连接设备的实现。项目名称为 `Clash-Meta-Hotspot`；应用安装名称为 **Clash Meta Hotspot**。
 
-当前项目版本：**1.5.0**。本项目版本独立于上游版本，1.0.0 并不代表上游 Clash Meta 的版本。
+当前项目版本：**1.6.0**。本项目版本独立于上游版本，1.0.0 并不代表上游 Clash Meta 的版本。
 
 ## 上游来源与致谢
 
 - 直接上游：[MetaCubeX/ClashMetaForAndroid](https://github.com/MetaCubeX/ClashMetaForAndroid)，Android 界面、VPN 服务、配置管理与主要应用代码均来自该项目。
-- 当前开发分支已合入上游 [6e635124](https://github.com/MetaCubeX/ClashMetaForAndroid/commit/6e635124cc72f8c102b7e76d849c384deba28b3f)（2026-11-18）。开启「绕过私有网络」时，VPN 路由补入 `0.0.0.0/32`，供 Android 热点识别 VPN 上游。
+- Hotspot 1.6.0 已合入上游 [v2.11.38](https://github.com/MetaCubeX/ClashMetaForAndroid/releases/tag/v2.11.38)，对应提交 `da9ca8684a3e6e41598515491106ab4257adef4e`。
+- 此前已合入上游 [6e635124](https://github.com/MetaCubeX/ClashMetaForAndroid/commit/6e635124cc72f8c102b7e76d849c384deba28b3f)（2026-11-18）。开启「绕过私有网络」时，VPN 路由补入 `0.0.0.0/32`，供 Android 热点识别 VPN 上游。
 - 已发布的 v1.0.1 同步上游 `main`，提交 `215e017ae88ac2a1edf24fdb520512c1423c89f4`，对应上游 **2.11.37**，同步日期 2026-11-12。
-- 核心：[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)，子模块固定于 `0455d0d28c4526937380505153e65a843d8612e8`。
+- 核心：[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)，子模块固定于 `af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0`。
 - 项目历史中的 Clash for Android / Kr328 及其他原作者贡献、版权声明和许可证继续保留。
 - 原始上游 README 保存在 [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md)。第三方依赖以对应模块自带许可证为准。
 
 本仓库是个人维护的衍生项目，不是 MetaCubeX、Clash Meta、mihomo 或 Kr328 的官方发行版，也不代表上述维护者。感谢原作者和社区的持续贡献；本项目只对自己的增量修改负责，不将上游成果宣称为原创。
 
-## 1.5.0 更新线路
+## 1.6.0 热点共享和应用更新
 
-「首页 → 关于 → 检查更新」支持多选 GitHub 加速线路，按列表顺序依次尝试，最后回退到 GitHub 直连。取消所有勾选即可只用直连。应用会记住手动选择；首页自动检查仍先直连，失败时再试各加速线路。版本查询和 APK 下载分别回退，下载中断或文件校验失败会从下一条线路重新下载。任何一条成功即停止尝试，所有线路均失败时提示更新失败。
+共享生效后，服务约每 15 秒核对一次专用路由、策略规则和防火墙链。接口和网段没变，但系统清除了这些规则时，服务会尝试重建。此检查无法确认客户端的实际出口，请在连接热点的设备上验证。
+
+仓库每天北京时间 05:27 计划检查一次 Android 上游正式版。已合入或已有对应检查分支时跳过。检测到新版后，在 `codex/upstream-vX.Y.Z` 独立分支合并并测试构建，不使用正式签名，不自动修改主分支或发版。每个版本只自动尝试一次，失败可查看 [Actions 记录](https://github.com/fengnanrui/Clash-Meta-Hotspot/actions/workflows/upstream.yml)。如果合并冲突，保留的分支仍指向检查时的主分支，需手动解决冲突。正式发布继续由本项目版本标签触发。
+
+### 更新线路
+
+「首页 → 关于 → 检查更新」支持多选 GitHub 加速线路，按列表顺序依次尝试，最后回退到 GitHub 直连。取消所有勾选即可只用直连。应用会记住手动选择；首页自动检查仍先直连，失败时再试各加速线路。加速线路返回“已是最新版”时会继续核对其他线路。手动下载会显示线路和进度。平均速度连续一个 12 秒窗口低于 64 KiB/s 且有备选线路时，自动换线。最后一条线路不会仅因速度慢而放弃。所有线路均失败时提示更新失败。
+
+下载中断可在下次尝试时续传同一 SHA-256 的文件。若服务器不支持续传，或拼接后校验不通过，将尝试从头下载。系统清理缓存后需要重新下载。
 
 ## 1.0.4 关于与更新
 
@@ -53,7 +62,7 @@
 
 ## 下载与安装
 
-从本仓库 [Releases](https://github.com/fengnanrui/Clash-Meta-Hotspot/releases) 下载 `v1.5.0` 的 ARM64 APK。包名为 `com.github.metacubex.clash.hotspot`；本版仅发布 `arm64-v8a`。
+从本仓库 [Releases](https://github.com/fengnanrui/Clash-Meta-Hotspot/releases) 下载 `v1.6.0` 的 ARM64 APK。包名为 `com.github.metacubex.clash.hotspot`；本版仅发布 `arm64-v8a`。
 
 首次安装需要自行导入合法获得的订阅或配置。本项目不提供代理节点、账号、订阅服务或网络接入承诺。请保留原应用配置备份，两个应用的数据不会自动互通。系统同一时间通常只能使用一个 VPN 服务，使用本修改版前应停止其他 VPN 应用。
 
@@ -85,7 +94,7 @@
 ```sh
 git clone --recurse-submodules https://github.com/fengnanrui/Clash-Meta-Hotspot.git
 cd Clash-Meta-Hotspot
-git checkout v1.5.0
+git checkout v1.6.0
 git submodule update --init --recursive
 ```
 
@@ -104,7 +113,7 @@ python3 -m unittest discover -s tests -v
 ./gradlew :app:assembleMetaRelease -PtargetAbis=arm64-v8a
 ```
 
-构建需要下载 Go/Maven 依赖和 geo 数据。仅在已准备好四个 geo 数据文件时，才可用 `-x :app:downloadGeoFiles` 跳过下载。版本显示为 1.5.0，内部 versionCode 保持递增以支持覆盖前期测试包。构建细节参见源代码，旧实验版说明仅作为历史记录。
+构建需要下载 Go/Maven 依赖和 geo 数据。仅在已准备好四个 geo 数据文件时，才可用 `-x :app:downloadGeoFiles` 跳过下载。版本显示为 1.6.0，内部 versionCode 保持递增以支持覆盖前期测试包。构建细节参见源代码，旧实验版说明仅作为历史记录。
 
 ## 许可证与再分发
 

@@ -45,18 +45,9 @@ jobs:
           grep -Fq "versionName = \"${RELEASE_TAG#v}\"" build.gradle.kts
           python3 -m unittest discover -s tests -v
       - name: Prepare Android SDK and patched Go
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;29.0.14206865' 'cmake;3.22.1'
-          mkdir -p "$RUNNER_TEMP/cmfa-go"
-          curl -fsSL --retry 3 https://github.com/MetaCubeX/go/releases/download/build/go1.26.linux-amd64.tar.gz -o "$RUNNER_TEMP/cmfa-go.tar.gz"
-          echo "f2f3aab2fc72a4d4dd0123e088ed6611526b50b4e82d4c234ec24772ffb16981  $RUNNER_TEMP/cmfa-go.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/cmfa-go.tar.gz" -C "$RUNNER_TEMP/cmfa-go"
-          for change in .github/patch/*.patch; do
-            patch -d "$RUNNER_TEMP/cmfa-go/go" -p1 < "$change"
-          done
-          echo "$RUNNER_TEMP/cmfa-go/go/bin" >> "$GITHUB_PATH"
-          cp /etc/ssl/certs/ca-certificates.crt core/src/foss/golang/clash/component/ca/ca-certificates.crt
-          printf 'sdk.dir=%s\ncustom.application.id=com.github.metacubex.clash.hotspot\nremove.suffix=true\n' "$ANDROID_HOME" > local.properties
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/prepare-android.sh
       - name: Build signed release
         env:
           KEYSTORE_B64: ${{ secrets.HOTSPOT_KEYSTORE_B64 }}
@@ -69,7 +60,7 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > hotspot-ci.keystore
           printf '%s' "$SIGNING_B64" | base64 -d > signing.properties
           unset KEYSTORE_B64 SIGNING_B64
-          gradle --no-daemon :app:assembleMetaRelease -PtargetAbis=arm64-v8a --max-workers=2
+          gradle --no-daemon :app:testMetaReleaseUnitTest :app:assembleMetaRelease -PtargetAbis=arm64-v8a --max-workers=2
       - name: Verify APK and assemble source archive
         run: |
           version=${RELEASE_TAG#v}

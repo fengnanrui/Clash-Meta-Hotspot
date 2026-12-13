@@ -29,7 +29,12 @@ elif name == 'settings':
     elif a[0] == 'put': s['offload'] = a[-1]
     elif a[0] == 'delete': s['offload'] = 'null'
 elif name == 'dumpsys': out = '  wlan1 - TetheredState - lastError = 0'
-elif name == 'sleep': time.sleep(0.03)
+elif name == 'sleep':
+    if os.environ.get('MOCK_DROP_ROUTES') and s['routes'] and not s.get('lost'):
+        s['lost'] = True
+        s['routes'] = []
+        s['rules'] = []
+    time.sleep(0.03)
 elif name in ('iptables', 'ip6tables'):
     if a[:1] == ['-w']: a = a[2:]
     table = 'filter'
@@ -37,6 +42,11 @@ elif name in ('iptables', 'ip6tables'):
     op, chain = a[:2]
     key = name + ':' + table + ':' + chain
     if op == '-S': code = 0 if key in s['chains'] else 1
+    elif op in ('-I', '-C', '-D') and chain in ('FORWARD', 'POSTROUTING', 'PREROUTING'):
+        hooks = s.setdefault('hooks', [])
+        if op == '-I': hooks.append(key)
+        elif op == '-C': code = 0 if key in hooks else 1
+        elif key in hooks: hooks.remove(key)
     elif op == '-N': s['chains'].append(key)
     elif op == '-X':
         if key in s['chains']: s['chains'].remove(key)
@@ -94,6 +104,7 @@ class HotspotRootTest(unittest.TestCase):
             env.update(extra_env or {})
             proc = subprocess.Popen(['sh', str(script), str(os.getpid()), str(lease), ''],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            wait_for_repair = bool(env.get('MOCK_DROP_ROUTES'))
             output = []
             timeout = threading.Timer(20, proc.kill)
             timeout.start()
@@ -101,7 +112,9 @@ class HotspotRootTest(unittest.TestCase):
                 for line in proc.stdout:
                     output.append(line)
                     if 'Rules installed' in line:
-                        if next_address:
+                        if wait_for_repair:
+                            wait_for_repair = False
+                        elif next_address:
                             address.write_text(next_address)
                             next_address = None
                         else:
@@ -115,6 +128,7 @@ class HotspotRootTest(unittest.TestCase):
                 proc.stdout.close()
             s = json.loads(state.read_text())
             self.assertEqual(any('Rules installed' in l for l in output), active, ''.join(output))
+            self.assertEqual(s.get('hooks', []), [])
             self.assertEqual(s['chains'], [])
             self.assertEqual(s['rules'], existing_rules)
             self.assertEqual(s['routes'], [])
@@ -139,6 +153,12 @@ class HotspotRootTest(unittest.TestCase):
         new = 'ip -4 rule add priority 20663 iif tun9 to 192.168.19.128/26 lookup 17963'
         self.assertLess(calls.index(old), calls.index(new))
         self.assertIn('ip -4 route replace 192.168.19.128/26 dev wlan1 table 17963', calls)
+
+    def test_repair_routes_on_unchanged_interface(self):
+        state = self.run_session({'MOCK_DROP_ROUTES': '1'})
+        self.assertTrue(state['lost'])
+        for command in ('ip -4 route replace default', 'ip -4 rule add priority 20663 iif wlan1'):
+            self.assertEqual(sum(' '.join(call).startswith(command) for call in state['calls']), 2)
 
     def test_existing_rule_protects_empty_reserved_table(self):
         s = self.run_session(expected_exit=1, active=False,

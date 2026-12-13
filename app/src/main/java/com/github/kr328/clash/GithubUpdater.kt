@@ -71,7 +71,10 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
             val progress = if (automatic) null else progressDialog(R.string.update_checking)
             val release = try {
                 withContext(Dispatchers.IO) {
-                    tryRoutes(routes, progress) { route -> latest(installed, route) }
+                    tryRoutes(routes, progress, accept = { route, release ->
+                        // Cached "no update" responses must not hide a newer release.
+                        route == DIRECT || release != null
+                    }) { route -> latest(installed, route) }
                 }
             } finally {
                 progress?.dismiss()
@@ -135,16 +138,21 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
         .setOnCancelListener { job?.cancel() }
         .show()
 
-    private suspend fun <T> tryRoutes(
-        routes: List<String>, progress: AlertDialog?, attempt: (String) -> T
-    ): T {
+    private suspend fun <T : Any> tryRoutes(
+        routes: List<String>, progress: AlertDialog?,
+        accept: (String, T?) -> Boolean = { _, _ -> true },
+        attempt: (String) -> T?
+    ): T? {
+        var hadResponse = false
         for ((index, route) in routes.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (progress != null) withContext(Dispatchers.Main) {
                 progress.setMessage(activity.getString(R.string.update_try_route, index + 1, routes.size, route))
             }
             try {
-                return attempt(route)
+                val response = attempt(route)
+                if (accept(route, response)) return response
+                hadResponse = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -152,11 +160,14 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
             }
         }
         currentCoroutineContext().ensureActive()
+        if (hadResponse) return null
         throw IOException(activity.getString(R.string.update_routes_failed))
     }
 
     private fun latest(installed: String, route: String): Release? {
-        val data = request(route, "https://api.github.com/repos/$REPO/releases/latest") { connection ->
+        val connection = open(route, "https://api.github.com/repos/$REPO/releases/latest")
+        val data = try {
+            check(connection.responseCode == 200) { "GitHub HTTP ${connection.responseCode}" }
             val json = StringBuilder()
             connection.inputStream.bufferedReader().use { reader ->
                 val chunk = CharArray(4096)
@@ -168,6 +179,8 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
                 }
             }
             JSONObject(json.toString())
+        } finally {
+            connection.disconnect()
         }
         require(!data.getBoolean("draft") && !data.getBoolean("prerelease"))
         val tag = data.getString("tag_name")
@@ -207,32 +220,30 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
                     info.signatures.orEmpty().toSet() == signers
             }
             if (file.isFile && verified(file)) return@withLock file
-            val temp = File.createTempFile("download-", ".apk", directory)
-            try {
-                val context = currentCoroutineContext()
-                tryRoutes(routes, progress) { route ->
-                    request(route, "https://github.com/$REPO/releases/download/v${release.version}/${release.name}") { conn ->
-                        conn.inputStream.use { input -> temp.outputStream().use { output ->
-                            val buffer = ByteArray(65536)
-                            var total = 0L
-                            while (true) {
-                                context.ensureActive()
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                total += count
-                                require(total <= release.size)
-                                output.write(buffer, 0, count)
-                            }
-                        } }
+            val temp = File(directory, "${release.digest}.partial.apk")
+            directory.listFiles()?.filter { it != temp && it.name.endsWith(".partial.apk") }?.forEach { it.delete() }
+            val transfer = UpdateTransfer(temp, release.size, ::verified)
+            val context = currentCoroutineContext()
+            val url = "https://github.com/$REPO/releases/download/v${release.version}/${release.name}"
+            tryRoutes(routes, progress) { route ->
+                var lastPercent = -1
+                transfer.fetch({ open(route, url) }, route != routes.last()) { bytes ->
+                    context.ensureActive()
+                    val percent = (bytes * 100 / release.size).toInt()
+                    if (progress != null && percent != lastPercent) {
+                        lastPercent = percent
+                        activity.runOnUiThread {
+                            if (progress.isShowing) progress.setMessage(activity.getString(
+                                R.string.update_progress, route, percent
+                            ))
+                        }
                     }
-                    check(verified(temp)) { activity.getString(R.string.update_invalid) }
                 }
-                check(temp.renameTo(file)) { activity.getString(R.string.update_invalid) }
-                directory.listFiles()?.filter { it != file && it.extension == "apk" }?.forEach { it.delete() }
-                file
-            } finally {
-                temp.delete()
             }
+            context.ensureActive()
+            check(temp.renameTo(file)) { activity.getString(R.string.update_invalid) }
+            directory.listFiles()?.filter { it != file && it.extension == "apk" }?.forEach { it.delete() }
+            file
         }
     }
 
@@ -250,17 +261,13 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
 
     private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
 
-    private fun <T> request(route: String, url: String, read: (HttpsURLConnection) -> T): T {
+    private fun open(route: String, url: String): HttpsURLConnection {
         val address = if (route == DIRECT) url else "https://$route/$url"
-        val connection = URL(address).openConnection() as HttpsURLConnection
-        try {
-            connection.connectTimeout = 10000
-            connection.readTimeout = 30000
-            connection.setRequestProperty("User-Agent", "Clash-Meta-Hotspot")
-            check(connection.responseCode == 200) { "GitHub HTTP ${connection.responseCode}" }
-            return read(connection)
-        } finally {
-            connection.disconnect()
+        return (URL(address).openConnection() as HttpsURLConnection).apply {
+            connectTimeout = 10000
+            readTimeout = 15000
+            useCaches = false
+            setRequestProperty("User-Agent", "Clash-Meta-Hotspot")
         }
     }
 
