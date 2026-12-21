@@ -2,7 +2,7 @@
 
 基于 **MetaCubeX/ClashMetaForAndroid** 的非官方 Android 修改版，面向已 root 手机，研究将 Clash VPN 网络共享给手机热点连接设备的实现。项目名称为 `Clash-Meta-Hotspot`；应用安装名称为 **Clash Meta Hotspot**。
 
-当前项目版本：**1.6.0**。本项目版本独立于上游版本，1.0.0 并不代表上游 Clash Meta 的版本。
+当前项目版本：**1.6.1**。本项目版本独立于上游版本，1.0.0 并不代表上游 Clash Meta 的版本。
 
 ## 上游来源与致谢
 
@@ -100,7 +100,7 @@
 ```sh
 git clone --recurse-submodules https://github.com/fengnanrui/Clash-Meta-Hotspot.git
 cd Clash-Meta-Hotspot
-git checkout v1.6.0
+git checkout v1.6.1
 git submodule update --init --recursive
 ```
 
