@@ -8,11 +8,12 @@ import com.github.kr328.clash.service.data.migrations.LEGACY_MIGRATION
 import com.github.kr328.clash.service.data.migrations.MIGRATIONS
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.lang.ref.SoftReference
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.github.kr328.clash.service.ProfileFiles
 import androidx.room.Database as DB
 
 @DB(
-    version = 2,
+    version = 3,
     entities = [Imported::class, Pending::class, Selection::class],
     exportSchema = false,
 )
@@ -22,21 +23,22 @@ abstract class Database : RoomDatabase() {
     abstract fun openSelectionProxyDao(): SelectionDao
 
     companion object {
-        val database: Database
-            @Synchronized get() {
-                return softDatabase.get() ?: open(Global.application).apply {
-                    softDatabase = SoftReference(this)
-                }
-            }
-
-        private var softDatabase: SoftReference<Database?> = SoftReference(null)
+        val database: Database by lazy { open(Global.application) }
 
         private fun open(context: Context): Database {
             return Room.databaseBuilder(
                 context.applicationContext,
                 Database::class.java,
                 "profiles"
-            ).addMigrations(*MIGRATIONS).build()
+            ).addMigrations(*MIGRATIONS).addCallback(object : RoomDatabase.Callback() {
+                override fun onOpen(db: SupportSQLiteDatabase) {
+                    ProfileFiles(context.filesDir).recover { uuid ->
+                        db.query("SELECT generation FROM imported WHERE uuid = ?", arrayOf(uuid.toString())).use {
+                            if (it.moveToFirst()) it.getString(0) else null
+                        }
+                    }
+                }
+            }).build()
         }
 
         init {

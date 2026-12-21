@@ -28,30 +28,46 @@ elif name == 'settings':
         if os.environ.get('MOCK_FAIL_SETTINGS'): code = 1
     elif a[0] == 'put': s['offload'] = a[-1]
     elif a[0] == 'delete': s['offload'] = 'null'
+elif name == 'dumpsys' and os.environ.get('MOCK_PROBE') and s.get('ticks')==1: code=1
 elif name == 'dumpsys': out = '  wlan1 - TetheredState - lastError = 0'
 elif name == 'sleep':
     if os.environ.get('MOCK_DROP_ROUTES') and s['routes'] and not s.get('lost'):
         s['lost'] = True
         s['routes'] = []
         s['rules'] = []
+    s['ticks']=s.get('ticks',0)+1
+    if s['ticks']==2 and os.environ.get('MOCK_PROBE'):
+        s['protected'] = len(s['routes'])==2 and len(s['rules'])==2 and ['-i','wlan1','-j','DROP'] in s['entries']['iptables:filter:CMFA_HS_F']
+    if s['ticks']==1 and os.environ.get('MOCK_ORDER'):
+        s['entries']['iptables:filter:FORWARD'].insert(0,['-j','ACCEPT'])
     time.sleep(0.03)
 elif name in ('iptables', 'ip6tables'):
     if a[:1] == ['-w']: a = a[2:]
     table = 'filter'
     if a[:1] == ['-t']: table, a = a[1], a[2:]
-    op, chain = a[:2]
-    key = name + ':' + table + ':' + chain
-    if op == '-S': code = 0 if key in s['chains'] else 1
-    elif op in ('-I', '-C', '-D') and chain in ('FORWARD', 'POSTROUTING', 'PREROUTING'):
-        hooks = s.setdefault('hooks', [])
-        if op == '-I': hooks.append(key)
-        elif op == '-C': code = 0 if key in hooks else 1
-        elif key in hooks: hooks.remove(key)
+    entries = s.setdefault('entries', {})
+    prefix = name + ':' + table + ':'
+    op, chain = a[0], (a[1] if len(a)>1 else '')
+    key = prefix + chain
+    rows = entries.setdefault(key,[])
+    if op == '-S':
+        if not chain:
+            out = '\n'.join('-N '+k.split(':')[-1] for k in s['chains'] if k.startswith(prefix))
+        elif key in s['chains'] or chain in ('FORWARD','PREROUTING','POSTROUTING'):
+            out = '\n'.join('-A '+chain+' '+' '.join(r) for r in rows)
+        else: code=1
     elif op == '-N': s['chains'].append(key)
+    elif op == '-F': rows.clear()
     elif op == '-X':
         if key in s['chains']: s['chains'].remove(key)
-    elif op in ('-A', '-I'):
+    elif op == '-C': code = int(a[2:] not in rows)
+    elif op == '-D':
+        if a[2:] in rows: rows.remove(a[2:])
+        else: code=1
+    elif op == '-I': rows.insert(int(a[2])-1, a[3:])
+    elif op == '-A':
         if os.environ.get('MOCK_FAIL_DNS') and 'DNAT' in a: code = 1
+        else: rows.append(a[2:])
 elif name == 'ip':
     if a[:4] == ['-o', '-4', 'addr', 'show']:
         if 'dev' in a:
@@ -60,13 +76,18 @@ elif name == 'ip':
         else:
             out = '9: tun9    inet 172.19.0.1/30 scope global tun9'
     elif a == ['-4', 'rule', 'show']:
-        out = '\n'.join(' '.join(r) for r in s['rules'])
+        if os.environ.get('MOCK_PARTIAL') and len(s['rules'])==2 and not s.get('lost'):
+            s['lost']=True
+            s['rules'].pop()
+        out = '\n'.join((' '.join(r) if r[0]!='priority' else r[1]+': from all '+' '.join(r[2:])) for r in s['rules'])
     elif a[:3] == ['-4', 'rule', 'add']: s['rules'].append(a[3:])
     elif a[:3] == ['-4', 'rule', 'del']:
         if a[3:] in s['rules']: s['rules'].remove(a[3:])
         else: code = 1
     elif a[:3] == ['-4', 'route', 'replace']: s['routes'].append(a[3:])
-    elif a[:3] == ['-4', 'route', 'flush']: s['routes'] = []
+    elif a[:3] == ['-4', 'route', 'flush']:
+        if os.environ.get('MOCK_CLEANUP') and s['routes']: code=1
+        else: s['routes'] = []
     elif a[:3] == ['-4', 'route', 'show']: out = '\n'.join(' '.join(r) for r in s['routes'])
 p.write_text(json.dumps(s))
 if out: print(out)
@@ -104,9 +125,9 @@ class HotspotRootTest(unittest.TestCase):
             env.update(extra_env or {})
             proc = subprocess.Popen(['sh', str(script), str(os.getpid()), str(lease), ''],
                                     env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            wait_for_repair = bool(env.get('MOCK_DROP_ROUTES'))
+            wait_for_repair = any(env.get(k) for k in ('MOCK_DROP_ROUTES','MOCK_PROBE','MOCK_ORDER'))
             output = []
-            timeout = threading.Timer(20, proc.kill)
+            timeout = threading.Timer(75, proc.kill)
             timeout.start()
             try:
                 for line in proc.stdout:
@@ -128,13 +149,31 @@ class HotspotRootTest(unittest.TestCase):
                 proc.stdout.close()
             s = json.loads(state.read_text())
             self.assertEqual(any('Rules installed' in l for l in output), active, ''.join(output))
-            self.assertEqual(s.get('hooks', []), [])
+            s['output']=''.join(output)
+            self.assertFalse(any('CMFA_HS_' in str(rows) for rows in s.get('entries',{}).values()))
             self.assertEqual(s['chains'], [])
             self.assertEqual(s['rules'], existing_rules)
-            self.assertEqual(s['routes'], [])
+            if not env.get('MOCK_CLEANUP'): self.assertEqual(s['routes'], [])
             self.assertEqual(s['offload'], '0')
             self.assertFalse((root / 'hotspot-root.lock').exists())
             return s
+
+    def test_probe_loss_preserves_protection(self):
+        self.assertTrue(self.run_session({'MOCK_PROBE':'1'})['protected'])
+
+    def test_first_incomplete_install_is_repaired_before_ready(self):
+        state = self.run_session({'MOCK_PARTIAL':'1'})
+        self.assertLess(state['output'].index('REPAIR incomplete'), state['output'].index('READY'))
+
+    def test_restore_hook_priority(self):
+        state = self.run_session({'MOCK_ORDER':'1'})
+        self.assertEqual(sum(c[-4:] == ['FORWARD','2','-j','CMFA_HS_F'] for c in state['calls']), 2)
+
+    def test_cleanup_failure_reported(self):
+        state = self.run_session({'MOCK_CLEANUP':'1'}, expected_exit=2)
+        self.assertIn('CLEANUP_FAILED routes',state['output'])
+        self.assertNotIn('rules cleaned',state['output'])
+        self.assertEqual(len(state['routes']),2)
 
     def test_share_dns_ipv6_and_teardown(self):
         s = self.run_session(stale_boot=True)

@@ -105,11 +105,7 @@ class MainActivity : BaseActivity<MainDesign>() {
 
     private suspend fun MainDesign.fetchHotspot() {
         val enabled = serviceStore.hotspotSharing
-        setHotspot(enabled, when {
-            !enabled -> "热点共享已关闭 / Sharing off"
-            !clashRunning || !uiStore.enableVpn -> "请启动 VPN 模式 / Start VPN mode"
-            else -> serviceStore.hotspotSharingStatus.ifBlank { "等待共享服务 / Waiting for sharing service" }
-        })
+        setHotspot(enabled, serviceStore.hotspotStatus(clashRunning && uiStore.enableVpn).state)
     }
 
     private suspend fun MainDesign.fetch() {

@@ -29,19 +29,21 @@ fun CoroutineScope.clashRuntime(block: suspend ClashRuntimeScope.() -> Unit): Cl
                         Clash.reset()
                         Clash.clearOverride(Clash.OverrideSlot.Session)
 
-                        val scope = object : ClashRuntimeScope {
-                            override fun <E, T : Module<E>> install(module: T): T {
-                                launch {
-                                    module.execute()
+                        coroutineScope {
+                            val scope = object : ClashRuntimeScope {
+                                override fun <E, T : Module<E>> install(module: T): T {
+                                    launch {
+                                        module.execute()
+                                    }
+
+                                    return module
                                 }
-
-                                return module
                             }
+
+                            scope.block()
+
+                            coroutineContext.cancelChildren()
                         }
-
-                        scope.block()
-
-                        cancel()
                     } finally {
                         withContext(NonCancellable) {
                             Clash.reset()

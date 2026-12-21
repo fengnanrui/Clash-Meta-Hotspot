@@ -5,7 +5,7 @@ base=$(git merge-base HEAD "$upstream")
 git merge --no-ff --no-commit "$upstream" || git rev-parse --verify MERGE_HEAD >/dev/null
 # Keep the fork's automation and never run a newly merged release script.
 git restore --source=HEAD --staged --worktree -- .github/workflows
-git diff --cached --quiet HEAD -- '.github/*.sh' '.github/*.py' || exit 1
+git diff --cached --quiet HEAD -- .github tests app/src/test service/src/test || exit 1
 conflicts=$(git diff --name-only --diff-filter=U)
 [[ -z "$conflicts" || "$conflicts" == build.gradle.kts ]] || { echo "$conflicts"; exit 1; }
 # Re-merge only the version file with upstream version changes removed.

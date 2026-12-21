@@ -20,82 +20,65 @@ import com.github.kr328.clash.service.util.sendProfileUpdateCompleted
 import com.github.kr328.clash.service.util.sendProfileUpdateFailed
 import kotlinx.coroutines.*
 import java.util.*
-import java.util.concurrent.TimeUnit
+import android.app.Service
+import com.github.kr328.clash.common.log.Log
 
-class ProfileWorker : BaseService() {
-    private val service: ProfileWorker
-        get() = this
-
-    private val jobs = mutableListOf<Job>()
+class ProfileWorker : Service() {
+    private val scope = MainScope()
+    private val queue = ProfileWorkQueue()
 
     override fun onCreate() {
         super.onCreate()
-
         createChannels()
-
         foreground()
-
-        launch {
-            delay(TimeUnit.SECONDS.toMillis(10))
-
-            while (true) {
-                jobs.removeFirstOrNull()?.join() ?: break
-            }
-
-            stopSelf()
-        }
     }
 
     override fun onDestroy() {
+        scope.cancel()
         stopForeground(true)
-
         super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        super.onStartCommand(intent, flags, startId)
-
-        when (intent?.action) {
-            Intents.ACTION_PROFILE_REQUEST_UPDATE -> {
-                intent.uuid?.also {
-                    val job = launch {
-                        run(it)
+        val uuid = intent?.uuid
+        val key = intent?.action.orEmpty() + "/" + uuid
+        if (queue.start(startId, key)) scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    when (intent?.action) {
+                        Intents.ACTION_PROFILE_REQUEST_UPDATE -> uuid?.let { updateProfile(it) }
+                        Intents.ACTION_PROFILE_SCHEDULE_UPDATES -> ProfileReceiver.rescheduleAll(this@ProfileWorker)
+                        else -> Unit
                     }
-
-                    jobs.add(job)
                 }
-            }
-            Intents.ACTION_PROFILE_SCHEDULE_UPDATES -> {
-                val job = launch {
-                    ProfileReceiver.rescheduleAll(service)
-
-                    delay(TimeUnit.SECONDS.toMillis(30))
-                }
-
-                jobs.add(job)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                Log.w("Profile worker failed: ${failure.javaClass.simpleName}")
+            } finally {
+                queue.finish(key)?.let { stopSelfResult(it) }
             }
         }
-
         return START_NOT_STICKY
     }
 
-    private suspend fun run(uuid: UUID) {
+    private suspend fun updateProfile(uuid: UUID) {
         val imported = ImportedDao().queryByUUID(uuid) ?: return
-
-        try {
-            processing(imported.name) {
-                ProfileProcessor.update(this, imported.uuid, null)
-            }
-
-            completed(imported.uuid, imported.name)
-
-            ProfileReceiver.scheduleNext(this, imported)
-        } catch (e: Exception) {
-            failed(imported.uuid, imported.name, e.message ?: "Unknown")
-
-            // Without this, one failed scheduled update (no network when the alarm fires, a timeout)
-            // leaves the profile with no alarm at all until a reboot, an app update or a manual update.
-            ProfileReceiver.scheduleRetry(this, imported)
+        val failure = try {
+            processing(imported.name) { ProfileProcessor.update(this, uuid, null) }
+            null
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            subscriptionStatus(error) ?: getString(R.string.subscription_error)
+        }
+        val current = ImportedDao().queryByUUID(uuid) ?: return
+        if (failure == null) {
+            ProfileReceiver.scheduleNext(this, current)
+            completed(uuid, current.name)
+        } else {
+            ProfileReceiver.scheduleRetry(this, current)
+            failed(uuid, current.name, failure)
         }
     }
 
@@ -144,12 +127,11 @@ class ProfileWorker : BaseService() {
             .setGroup(STATUS_CHANNEL)
             .build()
 
-        NotificationManagerCompat.from(applicationContext)
-            .notify(id, notification)
+        runCatching { NotificationManagerCompat.from(this).notify(id, notification) }
         try {
             block()
         } finally {
-            withContext(NonCancellable) {
+            runCatching {
                 NotificationManagerCompat.from(applicationContext)
                     .cancel(id)
             }
@@ -174,21 +156,20 @@ class ProfileWorker : BaseService() {
     }
 
     private fun completed(uuid: UUID, name: String) {
-        val id = UndefinedIds.next()
+        val id = uuid.hashCode()
 
         val notification = resultBuilder(id, uuid)
             .setContentTitle(getString(R.string.update_successfully))
             .setContentText(getString(R.string.format_update_complete, name))
             .build()
 
-        NotificationManagerCompat.from(this)
-            .notify(id, notification)
+        runCatching { NotificationManagerCompat.from(this).notify(uuid.toString(), id, notification) }
 
         sendProfileUpdateCompleted(uuid)
     }
 
     private fun failed(uuid: UUID, name: String, reason: String) {
-        val id = UndefinedIds.next()
+        val id = uuid.hashCode()
 
         val content = getString(R.string.format_update_failure, name, reason)
 
@@ -198,8 +179,7 @@ class ProfileWorker : BaseService() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .build()
 
-        NotificationManagerCompat.from(this)
-            .notify(id, notification)
+        runCatching { NotificationManagerCompat.from(this).notify(uuid.toString(), id, notification) }
 
         sendProfileUpdateFailed(uuid, reason)
     }

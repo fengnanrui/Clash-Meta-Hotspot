@@ -2,101 +2,127 @@ package com.github.kr328.clash.service.clash.module
 
 import android.app.Service
 import android.os.Process
-import com.github.kr328.clash.common.log.Log
+import com.github.kr328.clash.service.store.HotspotState
+import com.github.kr328.clash.service.store.HotspotStatus
 import com.github.kr328.clash.service.store.ServiceStore
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import java.io.File
-import java.text.DateFormat
-import java.util.Date
+import java.util.UUID
+import kotlin.concurrent.thread
 
-/** A root shell owns only this session's routes/chains and cleans them when the lease disappears. */
+/** Only this coroutine publishes status. A blocked su pipe must never hold up VPN teardown. */
 class HotspotSharingModule(service: Service) : Module<Unit>(service) {
+    private val store = ServiceStore(service)
+
     override suspend fun run() = coroutineScope {
-        val store = ServiceStore(service)
-        var session: Job? = null
-        var previous = false
-        try {
-            while (isActive) {
-                val enabled = store.hotspotSharing
-                if (enabled != previous) {
-                    session?.cancelAndJoin()
-                    session = if (enabled) launch { runSession() } else null
-                    previous = enabled
-                }
-                delay(500)
+        var job: Job? = null
+        var previous: String? = null
+        while (isActive) {
+            val request = store.hotspotRequest
+            if (request != previous) {
+                job?.cancelAndJoin()
+                previous = request
+                job = if (store.hotspotSharing) launch {
+                    for (attempt in 0..3) {
+                        val session = UUID.randomUUID().toString()
+                        store.hotspotSession = session
+                        if (!runSession("$request:$session") || attempt == 3) break
+                        delay(2000L shl attempt)
+                    }
+                } else null
             }
-        } finally {
-            withContext(NonCancellable) { session?.cancelAndJoin() }
+            delay(500)
         }
     }
 
-    private suspend fun runSession() = coroutineScope {
-        val store = ServiceStore(service)
-        var lease: File? = null
-        val script = File(service.filesDir, "hotspot-sharing.sh")
-        var process: java.lang.Process? = null
-        fun status(message: String) {
-            store.hotspotSharingStatus = "${DateFormat.getTimeInstance().format(Date())}: $message"
-            Log.i("Hotspot sharing: $message")
+    private suspend fun runSession(session: String): Boolean {
+        fun status(state: HotspotState, message: String = "") {
+            store.hotspotSharingStatus = HotspotStatus(state, System.currentTimeMillis(), message).encode(session)
         }
-        try {
-            val sessionLease = File.createTempFile("hotspot-", ".lease", service.filesDir)
-            lease = sessionLease
-            val iface = store.hotspotInterface
-            require(iface.isEmpty() || iface.matches(Regex("[a-zA-Z0-9_.-]{1,15}"))) {
-                "Invalid hotspot interface"
-            }
-            withContext(Dispatchers.IO) {
-                service.assets.open("hotspot-sharing.sh").use { input ->
-                    script.outputStream().use { output -> input.copyTo(output) }
+        val iface = store.hotspotInterface
+        if (iface.isNotEmpty() && !iface.matches(Regex("[a-zA-Z0-9_.-]{1,15}"))) {
+            status(HotspotState.ERROR, "Invalid hotspot interface")
+            return false
+        }
+        val script = File(service.filesDir, "hotspot-sharing.sh")
+        val lease = try {
+            service.assets.open(script.name).use { input -> script.outputStream().use { input.copyTo(it) } }
+            File.createTempFile("hotspot-", ".lease", service.filesDir)
+        } catch (error: Exception) {
+            status(HotspotState.ERROR, error.javaClass.simpleName)
+            return false
+        }
+        fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
+        val command = listOf("sh", quote(script.path), Process.myPid().toString(),
+            quote(lease.path), quote(iface)).joinToString(" ")
+        val lines = Channel<String>(Channel.UNLIMITED)
+        val finished = CompletableDeferred<Unit>()
+        var shell: java.lang.Process? = null
+        var started = false
+        var clean = false
+        var residual: String? = null
+        var failure: String? = null
+        fun consume(line: String, stopping: Boolean) {
+            val state = HotspotState.values().find { it.name == line.substringBefore(' ') } ?: return
+            val detail = line.substringAfter(' ', "")
+            when (state) {
+                HotspotState.CLEANUP_FAILED -> residual = detail
+                HotspotState.ERROR -> failure = detail
+                else -> {
+                    started = true
+                    if (!stopping) status(state, detail)
                 }
             }
-            status("Requesting root / 正在请求 root")
-            // Paths come from the app's private files directory; never interpolate user shell code.
-            fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
-            val command = listOf("sh", quote(script.path), Process.myPid().toString(),
-                quote(sessionLease.path), quote(iface)).joinToString(" ")
-            val shell = withContext(Dispatchers.IO) {
-                ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-            }
-            process = shell
-            var failure: String? = null
-            val reader = launch(Dispatchers.IO) {
-                shell.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        if (line.startsWith("CMFA_STATUS: ")) {
-                            val message = line.removePrefix("CMFA_STATUS: ")
-                            if (message.startsWith("Failed")) failure = message
-                            if (failure == null || message == failure) status(message)
-                        } else {
-                            Log.w("Hotspot root: $line")
+        }
+        status(HotspotState.AUTH)
+        try {
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            shell = process
+            thread(isDaemon = true, name = "hotspot-shell") {
+                try {
+                    process.inputStream.bufferedReader().useLines { output ->
+                        output.filter { it.startsWith("CMFA_STATUS: ") }.forEach {
+                            lines.trySend(it.removePrefix("CMFA_STATUS: "))
                         }
                     }
+                    process.waitFor()
+                } catch (_: java.io.IOException) {
+                    // Interrupted read: absence of CLEAN is handled below.
+                } finally {
+                    lines.close()
+                    finished.complete(Unit)
                 }
             }
-            try {
-                while (isActive && reader.isActive) delay(500)
-                reader.join()
-                val result = withContext(Dispatchers.IO) { shell.waitFor() }
-                if (result != 0 && failure == null) {
-                    status("Failed (exit $result). Check root authorization and logs / 共享失败，请检查 root 授权和日志")
-                }
-            } finally {
-                sessionLease.delete()
-                // The root watchdog checks both this lease and the service PID, including on crashes.
-                withContext(NonCancellable) {
-                    withTimeoutOrNull(10_000) { reader.join() }
-                }
-                reader.cancel()
+            for (line in lines) {
+                if (line.startsWith("CLEAN ")) clean = true else consume(line, false)
             }
-        } catch (e: CancellationException) {
-            status("Stopped / 已停止")
-            throw e
-        } catch (e: Exception) {
-            status("Failed / 失败: ${e.message}")
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            failure = error.javaClass.simpleName
         } finally {
-            lease?.delete()
-            process?.destroy()
+            lease.delete()
+            val stopping = !currentCoroutineContext().isActive
+            if (stopping) status(HotspotState.STOPPING)
+            withContext(NonCancellable) {
+                val process = shell
+                if (process != null && withTimeoutOrNull(8000) { finished.await() } == null) {
+                    residual = "Root shell timeout"
+                    thread(isDaemon = true) { process.destroy() }
+                }
+                while (true) {
+                    val line = lines.tryReceive().getOrNull() ?: break
+                    if (line.startsWith("CLEAN ")) clean = true else consume(line, true)
+                }
+                when {
+                    residual != null -> status(HotspotState.CLEANUP_FAILED, residual.orEmpty())
+                    stopping && started && !clean -> status(HotspotState.CLEANUP_FAILED, "No cleanup receipt")
+                    stopping -> status(HotspotState.OFF)
+                    else -> status(HotspotState.ERROR, failure ?: if (started) "Shell exited" else "Check root access")
+                }
+            }
         }
+        return started && failure == null && residual == null
     }
 }

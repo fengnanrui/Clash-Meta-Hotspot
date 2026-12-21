@@ -25,3 +25,8 @@ class PatchVersionTest(unittest.TestCase):
     def test_ambiguous_version_code_stops_publication(self):
         with self.assertRaises(ValueError):
             bump(self.build + "    versionCode = 42\n", self.doc, "v1.6.9", "b" * 40)
+
+    def test_release_does_not_depend_on_readme_layout(self):
+        build, doc, tag = bump(self.build, "# Changed heading", "v1.6.9", "b" * 40)
+        self.assertEqual(tag, "v1.6.10")
+        self.assertEqual(doc, "# Changed heading")

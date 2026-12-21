@@ -56,7 +56,21 @@ class ServiceStore(context: Context) {
         defaultValue = false
     )
 
-    var hotspotSharing by store.boolean(key = "hotspot_sharing", defaultValue = false)
+    private var shareEnabled by store.boolean(key = "hotspot_sharing", defaultValue = false)
+
+    private var request by store.string(key = "hotspot_request", defaultValue = "")
+    var hotspotSharing: Boolean
+        get() = shareEnabled
+        set(value) {
+            shareEnabled = value
+            request = UUID.randomUUID().toString()
+        }
+    var hotspotSession by store.string(key = "hotspot_session", defaultValue = "")
+    val hotspotRequest get() = "$request:$hotspotInterface:$shareEnabled"
+
+    fun hotspotStatus(vpn: Boolean = true) = HotspotStatus.read(
+        hotspotSharingStatus, "$hotspotRequest:$hotspotSession", hotspotSharing, vpn, System.currentTimeMillis()
+    )
 
     var hotspotInterface by store.string(key = "hotspot_interface", defaultValue = "")
 

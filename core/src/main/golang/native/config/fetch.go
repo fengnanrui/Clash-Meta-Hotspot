@@ -42,7 +42,12 @@ func openUrl(ctx context.Context, url string) (io.ReadCloser, fetchHeader, error
 	response, err := clashHttp.HttpRequest(ctx, url, http.MethodGet, http.Header{"User-Agent": {"ClashMetaForAndroid/" + app.VersionName()}}, nil)
 
 	if err != nil {
-		return nil, fetchHeader{}, err
+		// Transport errors can contain the entire subscription URL and credentials.
+		return nil, fetchHeader{}, fmt.Errorf("subscription network error")
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		response.Body.Close()
+		return nil, fetchHeader{}, fmt.Errorf("subscription HTTP %d", response.StatusCode)
 	}
 
 	return response.Body, fetchHeader{
@@ -69,7 +74,7 @@ func fetch(url *U.URL, file string) (fetchHeader, error) {
 	case "content":
 		reader, err = openContent(url.String())
 	default:
-		err = fmt.Errorf("unsupported scheme %s of %s", url.Scheme, url)
+		err = fmt.Errorf("unsupported subscription scheme")
 	}
 
 	if err != nil {
@@ -159,7 +164,7 @@ func FetchAndValid(
 	if _, err := os.Stat(configPath); os.IsNotExist(err) || force {
 		url, err := U.Parse(url)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid subscription URL")
 		}
 
 		bytes, _ := json.Marshal(&Status{

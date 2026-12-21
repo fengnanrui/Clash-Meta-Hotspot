@@ -12,6 +12,11 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
 
 val MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
+    object : Migration(2, 3) {
+        override fun migrate(database: SupportSQLiteDatabase) {
+            database.execSQL("ALTER TABLE imported ADD COLUMN generation TEXT")
+        }
+    },
 )
 
 val LEGACY_MIGRATION = ::migrationFromLegacy

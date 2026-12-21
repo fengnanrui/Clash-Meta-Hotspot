@@ -2,6 +2,8 @@ package com.github.kr328.clash.service
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
+import com.github.kr328.clash.service.data.Database
 import com.github.kr328.clash.common.log.Log
 import com.github.kr328.clash.core.Clash
 import com.github.kr328.clash.core.model.FetchStatus
@@ -36,8 +38,7 @@ object ProfileProcessor {
 
                     pending.enforceFieldValid()
 
-                    context.processingDir.deleteRecursively()
-                    context.processingDir.mkdirs()
+                    check(context.processingDir.deleteRecursively() && context.processingDir.mkdirs())
 
                     context.pendingDir.resolve(pending.uuid.toString())
                         .copyRecursively(context.processingDir, overwrite = true)
@@ -52,9 +53,6 @@ object ProfileProcessor {
 
                 profileLock.withLock {
                     if (PendingDao().queryByUUID(snapshot.uuid) == snapshot) {
-                        context.importedDir.resolve(snapshot.uuid.toString()).deleteRecursively()
-                        context.processingDir.copyRecursively(context.importedDir.resolve(snapshot.uuid.toString()))
-
                         val old = ImportedDao().queryByUUID(snapshot.uuid)
                         val updateInterval = subscriptionInfo?.subUpdateInterval
                             ?.takeIf { old == null && snapshot.interval == 0L }
@@ -72,13 +70,14 @@ object ProfileProcessor {
                             old?.createdAt ?: System.currentTimeMillis(),
                             ageSecretKey = snapshot.ageSecretKey
                         )
-                        if (old != null) {
-                            ImportedDao().update(new)
-                        } else {
-                            ImportedDao().insert(new)
+                        ProfileFiles(context.filesDir).install(snapshot.uuid, context.processingDir) { token ->
+                            Database.database.withTransaction {
+                                val committed = new.copy(generation = token)
+                                if (old != null) ImportedDao().update(committed)
+                                else ImportedDao().insert(committed)
+                                PendingDao().remove(snapshot.uuid)
+                            }
                         }
-
-                        PendingDao().remove(snapshot.uuid)
 
                         context.pendingDir.resolve(snapshot.uuid.toString()).deleteRecursively()
 
@@ -96,8 +95,7 @@ object ProfileProcessor {
                     val imported =
                         ImportedDao().queryByUUID(uuid) ?: throw IllegalArgumentException("profile $uuid not found")
 
-                    context.processingDir.deleteRecursively()
-                    context.processingDir.mkdirs()
+                    check(context.processingDir.deleteRecursively() && context.processingDir.mkdirs())
 
                     context.importedDir.resolve(imported.uuid.toString())
                         .copyRecursively(context.processingDir, overwrite = true)
@@ -111,22 +109,16 @@ object ProfileProcessor {
 
                 profileLock.withLock {
                     val imported = ImportedDao().queryByUUID(snapshot.uuid)
-                    if (imported != null) {
-                        context.importedDir.resolve(snapshot.uuid.toString()).deleteRecursively()
-                        context.processingDir.copyRecursively(context.importedDir.resolve(snapshot.uuid.toString()))
-
-                        val upload = subscriptionInfo?.subUpload
-                        if (upload != null) {
-                            ImportedDao().update(
-                                imported.copy(
-                                    upload = upload,
-                                    download = subscriptionInfo.subDownload ?: 0,
-                                    total = subscriptionInfo.subTotal ?: 0,
-                                    expire = subscriptionInfo.subExpire ?: 0,
-                                )
+                    if (imported != null && imported == snapshot) {
+                        ProfileFiles(context.filesDir).install(snapshot.uuid, context.processingDir) { token ->
+                            val next = if (subscriptionInfo?.subUpload == null) imported else imported.copy(
+                                upload = subscriptionInfo.subUpload!!,
+                                download = subscriptionInfo.subDownload ?: 0,
+                                total = subscriptionInfo.subTotal ?: 0,
+                                expire = subscriptionInfo.subExpire ?: 0
                             )
+                            ImportedDao().update(next.copy(generation = token))
                         }
-
                         context.sendProfileChanged(snapshot.uuid)
                     }
                 }

@@ -70,9 +70,10 @@ class NetworkSettingsDesign(
             clickable(title = R.string.hotspot_status) {
                 clicked {
                     launch {
-                        showToast(srvStore.hotspotSharingStatus.ifBlank {
-                            context.getString(R.string.hotspot_status_idle)
-                        }, ToastDuration.Long)
+                        val status = srvStore.hotspotStatus()
+                        val time = if (status.time == 0L) "" else
+                            java.text.DateFormat.getTimeInstance().format(java.util.Date(status.time))
+                        showToast(context.getString(status.state.label()) + "\n$time ${status.detail}", ToastDuration.Long)
                     }
                 }
             }

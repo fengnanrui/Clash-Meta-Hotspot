@@ -13,7 +13,6 @@ import com.github.kr328.clash.service.clash.clashRuntime
 import com.github.kr328.clash.service.clash.module.*
 import com.github.kr328.clash.service.model.AccessControlMode
 import com.github.kr328.clash.service.store.ServiceStore
-import com.github.kr328.clash.service.util.cancelAndJoinBlocking
 import com.github.kr328.clash.service.util.parseCIDR
 import com.github.kr328.clash.service.util.sendClashStarted
 import com.github.kr328.clash.service.util.sendClashStopped
@@ -69,6 +68,8 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
 
                 if (quit) break
             }
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             Log.e("Create clash runtime: ${e.message}", e)
 
@@ -103,13 +104,12 @@ class TunService : VpnService(), CoroutineScope by CoroutineScope(Dispatchers.De
     }
 
     override fun onDestroy() {
-        TunModule.requestStop()
 
         StatusProvider.serviceRunning = false
 
         sendClashStopped(reason)
 
-        cancelAndJoinBlocking()
+        cancel()
 
         Log.i("TunService destroyed: ${reason ?: "successfully"}")
 

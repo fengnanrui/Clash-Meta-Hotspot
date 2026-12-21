@@ -43,24 +43,29 @@ jobs:
       code: ${{ steps.check.outputs.code }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ inputs.revision || format('refs/tags/{0}', env.RELEASE_TAG) }}
           # Native version metadata resolves the remote branch containing the pinned mihomo commit.
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
           gradle-version: '8.11.1'
           cache-read-only: true
       - name: Check tag and run regression tests
         id: check
+        env:
+          BASE: ${{ inputs.base }}
         run: |
+          if [[ -n "$BASE" ]]; then
+            git diff --quiet "$BASE" HEAD -- .github tests app/src/test service/src/test ':(exclude).github/upstream-version'
+          fi
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           grep -Fq "versionName = \"${RELEASE_TAG#v}\"" build.gradle.kts
           code=$(awk '$1=="versionCode" && $2=="=" {print $3}' build.gradle.kts)
@@ -87,19 +92,25 @@ jobs:
         env:
           GOTOOLCHAIN: local
         run: |
-          gradle --no-daemon :service:testMetaReleaseUnitTest :app:testMetaReleaseUnitTest :app:assembleMetaRelease -PtargetAbis=arm64-v8a --max-workers=2
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if gradle --no-daemon :service:testMetaReleaseUnitTest :app:testMetaReleaseUnitTest :app:assembleMetaRelease -PtargetAbis=arm64-v8a --max-workers=2 -x :app:downloadGeoFiles 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if [[ $attempt == 3 ]] || ! grep -Eiq 'Could not (GET|HEAD)|Read timed out|Connection reset|HTTP (429|50[0234])' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
+            sleep 15
+          done
       - name: Collect APK and corresponding source
         run: |
           version=${RELEASE_TAG#v}
           prefix=Clash-Meta-Hotspot-$version
           mkdir dist
+          cp "$RUNNER_TEMP/build-inputs.txt" dist/
           cp "app/build/outputs/apk/meta/release/cmfa-$version-meta-arm64-v8a-release.apk" dist/candidate.apk
           git archive --prefix="$prefix/" -o "$RUNNER_TEMP/source.tar" HEAD
           core=core/src/foss/golang/clash
           git -C "$core" archive --prefix="$prefix/$core/" -o "$RUNNER_TEMP/core.tar" HEAD
           tar --concatenate -f "$RUNNER_TEMP/source.tar" "$RUNNER_TEMP/core.tar"
           gzip -c "$RUNNER_TEMP/source.tar" > "dist/$prefix-source.tar.gz"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: candidate
           path: dist/
@@ -110,7 +121,7 @@ jobs:
     runs-on: ubuntu-24.04
     # No checkout, Gradle, or upstream code execution on this runner.
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: candidate
           path: candidate
@@ -150,26 +161,49 @@ jobs:
           "$bt/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/signer.txt"
           grep -Fx 'Signer #1 certificate SHA-256 digest: 26b9136d5613920e7047b2978d94f5399acbc34e6288a7c95758b78ebc58cbdd' "$RUNNER_TEMP/signer.txt"
           mv "candidate/$prefix-source.tar.gz" dist/
-          (cd dist && sha256sum -- *.apk *.tar.gz > SHA256SUMS)
-      - uses: actions/upload-artifact@v6
+          mv candidate/build-inputs.txt dist/
+          (cd dist && sha256sum -- * > SHA256SUMS)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: release-files
           path: dist/
           if-no-files-found: error
 
-  publish:
+  smoke:
     needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.base || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-files
+          path: dist
+      - name: Obtain previous signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source .github/retry.sh
+          (cd dist && sha256sum -c SHA256SUMS)
+          retry_network gh release download --repo "$GITHUB_REPOSITORY" -p '*-arm64-v8a.apk' -D previous --clobber
+      - name: Test signed upgrade and subscription recovery
+        run: bash .github/emulator.sh
+
+  publish:
+    needs: smoke
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-        if: inputs.revision != ''
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ inputs.revision }}
+          ref: ${{ inputs.revision || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: release-files
           path: dist
@@ -192,4 +226,7 @@ jobs:
               [[ "$main" == "$REVISION" && "$(git rev-parse "refs/tags/$RELEASE_TAG")" == "$REVISION" ]]
             fi
           fi
-          gh release create "$RELEASE_TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Clash-Meta-Hotspot ${RELEASE_TAG#v}" --generate-notes
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/publish.sh

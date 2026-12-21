@@ -21,9 +21,9 @@ def bump(build, readme, latest, core):
     build = replace_one(build, rf'(?m)^( +versionName = "){old}(?="$)', version)
     code, = re.findall(r"(?m)^ +versionCode = (\d+)$", build)
     build = replace_one(build, r"(?m)^( +versionCode = )\d+$", str(int(code) + 1))
-    readme = replace_one(readme, rf"(?m)^(当前项目版本：\*\*){old}(?=\*\*)", version)
-    readme = replace_one(readme, rf"(?m)^(git checkout v){old}$", version)
-    readme = replace_one(readme, r"(子模块固定于 `)[0-9a-f]{40}(?=`)", core)
+    readme = re.sub(rf"(?m)^(当前项目版本：\*\*){old}(?=\*\*)", lambda m: m[1] + version, readme)
+    readme = re.sub(rf"(?m)^(git checkout v){old}$", lambda m: m[1] + version, readme)
+    readme = re.sub(r"(子模块固定于 `)[0-9a-f]{40}(?=`)", lambda m: m[1] + core, readme)
     return build, readme, "v" + version
 
 

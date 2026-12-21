@@ -23,6 +23,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import org.json.JSONObject
 import java.io.IOException
 import java.io.File
@@ -37,7 +39,6 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
     private var automaticJob: Job? = null
     private val visible get() = activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
-    private data class Release(val version: String, val name: String, val size: Long, val digest: String)
 
     fun check(automatic: Boolean) {
         if (!automatic) {
@@ -71,16 +72,29 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
             val progress = if (automatic) null else progressDialog(R.string.update_checking)
             val release = try {
                 withContext(Dispatchers.IO) {
-                    tryRoutes(routes, progress, accept = { route, release ->
-                        // Cached "no update" responses must not hide a newer release.
-                        route == DIRECT || release != null
-                    }) { route -> latest(installed, route) }
+                    fun query(route: String): Release? = try {
+                        latest(route)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val official = query(DIRECT)
+                    ensureActive()
+                    val alternatives = if (official == null || isNewerVersion(installed, official.version)) {
+                        routes.filter { it != DIRECT }.map { async { query(it) } }.awaitAll().filterNotNull()
+                    } else emptyList()
+                    chooseRelease(installed, official, alternatives)
                 }
             } finally {
                 progress?.dismiss()
             }
             if (!visible) return@runTask
             if (release == null) {
+                if (!automatic) toast(activity.getString(R.string.update_unconfirmed))
+                return@runTask
+            }
+            if (release.version == installed) {
                 prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
                 if (!automatic) toast(activity.getString(R.string.update_current, installed))
                 return@runTask
@@ -96,7 +110,7 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
     }
 
     private fun offer(release: Release, ready: File?, routes: List<String>) {
-        prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
+        if (release.confirmed) prefs.edit().putLong("checked", System.currentTimeMillis()).apply()
         AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.update_available, release.version))
             .setNegativeButton(android.R.string.cancel, null)
@@ -140,19 +154,15 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
 
     private suspend fun <T : Any> tryRoutes(
         routes: List<String>, progress: AlertDialog?,
-        accept: (String, T?) -> Boolean = { _, _ -> true },
         attempt: (String) -> T?
     ): T? {
-        var hadResponse = false
         for ((index, route) in routes.withIndex()) {
             currentCoroutineContext().ensureActive()
             if (progress != null) withContext(Dispatchers.Main) {
                 progress.setMessage(activity.getString(R.string.update_try_route, index + 1, routes.size, route))
             }
             try {
-                val response = attempt(route)
-                if (accept(route, response)) return response
-                hadResponse = true
+                return attempt(route)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -160,18 +170,21 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
             }
         }
         currentCoroutineContext().ensureActive()
-        if (hadResponse) return null
         throw IOException(activity.getString(R.string.update_routes_failed))
     }
 
-    private fun latest(installed: String, route: String): Release? {
+    private fun latest(route: String): Release {
         val connection = open(route, "https://api.github.com/repos/$REPO/releases/latest")
+        connection.connectTimeout = 5000
+        connection.readTimeout = 6000
+        val deadline = android.os.SystemClock.elapsedRealtime() + 12000
         val data = try {
             check(connection.responseCode == 200) { "GitHub HTTP ${connection.responseCode}" }
             val json = StringBuilder()
             connection.inputStream.bufferedReader().use { reader ->
                 val chunk = CharArray(4096)
                 while (true) {
+                    check(android.os.SystemClock.elapsedRealtime() < deadline)
                     val count = reader.read(chunk)
                     if (count < 0) break
                     require(json.length + count <= 1024 * 1024)
@@ -186,7 +199,7 @@ internal class GithubUpdater(private val activity: BaseActivity<*>) {
         val tag = data.getString("tag_name")
         require(tag.startsWith("v"))
         val version = tag.substring(1)
-        if (!isNewerVersion(version, installed)) return null
+        isNewerVersion(version, "0.0.0") // Validate the entire numeric tag.
         require("arm64-v8a" in Build.SUPPORTED_ABIS) { "ARM64 APK required" }
         val name = "Clash-Meta-Hotspot-$version-arm64-v8a.apk"
         val assets = data.getJSONArray("assets")
@@ -288,4 +301,17 @@ internal fun isNewerVersion(candidate: String, installed: String): Boolean {
     val current = parts(installed)
     for (i in latest.indices) if (latest[i] != current[i]) return latest[i] > current[i]
     return false
+}
+
+
+internal data class Release(
+    val version: String, val name: String, val size: Long, val digest: String, val confirmed: Boolean = false
+)
+
+// Only a successful official response can confirm that the installed build is current.
+internal fun chooseRelease(installed: String, official: Release?, mirrors: List<Release>): Release? {
+    if (official != null && !isNewerVersion(installed, official.version)) return official.copy(confirmed = true)
+    return mirrors.filter { isNewerVersion(it.version, installed) }.reduceOrNull { best, next ->
+        if (isNewerVersion(next.version, best.version)) next else best
+    }
 }

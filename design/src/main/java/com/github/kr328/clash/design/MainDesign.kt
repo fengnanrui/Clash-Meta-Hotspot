@@ -1,6 +1,7 @@
 package com.github.kr328.clash.design
 
 import com.github.kr328.clash.design.store.UiStore
+import com.github.kr328.clash.service.store.HotspotState
 import android.content.Context
 import android.view.View
 import androidx.appcompat.app.AlertDialog
@@ -33,15 +34,9 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
     override val root: View
         get() = binding.root
 
-    suspend fun setHotspot(enabled: Boolean, status: String) = withContext(Dispatchers.Main) {
+    suspend fun setHotspot(enabled: Boolean, status: HotspotState) = withContext(Dispatchers.Main) {
         binding.hotspotSwitch.isChecked = enabled
-        binding.hotspotStatus.text = context.getString(when {
-            !enabled -> R.string.hotspot_home_off
-            status.contains("Start VPN mode") -> R.string.hotspot_home_wait
-            status.contains("Rules installed") -> R.string.hotspot_home_active
-            status.contains("Failed") || status.contains("exit") || status.contains("失败") -> R.string.hotspot_home_error
-            else -> R.string.hotspot_home_pending
-        })
+        binding.hotspotStatus.text = context.getString(status.label())
         binding.hotspotCard.contentDescription = context.getString(R.string.hotspot_home_title) + ", " + binding.hotspotStatus.text
     }
 
@@ -108,4 +103,17 @@ class MainDesign(context: Context) : Design<MainDesign.Request>(context) {
     fun request(request: Request) {
         requests.trySend(request)
     }
+}
+
+internal fun HotspotState.label() = when (this) {
+    HotspotState.OFF -> R.string.hotspot_home_off
+    HotspotState.VPN -> R.string.hotspot_home_wait
+    HotspotState.READY -> R.string.hotspot_home_active
+    HotspotState.ERROR -> R.string.hotspot_home_error
+    HotspotState.CLEANUP_FAILED -> R.string.hotspot_cleanup_failed
+    HotspotState.STOPPING -> R.string.hotspot_stopping
+    HotspotState.AUTH -> R.string.hotspot_authorizing
+    HotspotState.WAIT -> R.string.hotspot_waiting
+    HotspotState.UNKNOWN, HotspotState.REPAIR -> R.string.hotspot_uncertain
+    HotspotState.START -> R.string.hotspot_home_pending
 }
