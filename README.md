@@ -16,11 +16,13 @@
 
 本仓库是个人维护的衍生项目，不是 MetaCubeX、Clash Meta、mihomo 或 Kr328 的官方发行版，也不代表上述维护者。感谢原作者和社区的持续贡献；本项目只对自己的增量修改负责，不将上游成果宣称为原创。
 
+## 1.6.1 订阅更新失败后重试
+
+合入 [上游修复 #894](https://github.com/MetaCubeX/ClashMetaForAndroid/commit/a4d06cee6b714cd9e73f296e97e54edd288a1044)。断网、DNS 故障或超时导致订阅更新失败后，应用会依次安排约 15、30、60 分钟后的重试，间隔最长不超过该订阅的更新周期。更新成功后恢复正常计划。关闭定时更新或周期短于 15 分钟的订阅不会安排重试。各订阅独立计数，服务进程重启后计数重新开始。
+
 ## 1.6.0 热点共享和应用更新
 
 共享生效后，服务约每 15 秒核对一次专用路由、策略规则和防火墙链。接口和网段没变，但系统清除了这些规则时，服务会尝试重建。此检查无法确认客户端的实际出口，请在连接热点的设备上验证。
-
-仓库每天北京时间 05:27 计划检查一次 Android 上游正式版。已合入或已有对应检查分支时跳过。检测到新版后，在 `codex/upstream-vX.Y.Z` 独立分支合并并测试构建，不使用正式签名，不自动修改主分支或发版。每个版本只自动尝试一次，失败可查看 [Actions 记录](https://github.com/fengnanrui/Clash-Meta-Hotspot/actions/workflows/upstream.yml)。如果合并冲突，保留的分支仍指向检查时的主分支，需手动解决冲突。正式发布继续由本项目版本标签触发。
 
 ### 更新线路
 
@@ -42,7 +44,11 @@
 
 热点更换 IPv4 网段后自动重建路由。VPN 回程规则只匹配热点客户端网段；启用「绕过私有网络」时合入了上游的热点识别修复。首页在 VPN 停止时减少轮询，网络设置保留 root 命令报告的失败原因。
 
-发布由 GitHub Actions 的 **Release Hotspot APK** 工作流完成。维护者更新版本号、递增 versionCode，然后推送与版本号一致的 `vX.Y.Z` 标签。工作流运行回归测试、构建 ARM64 APK、核对包名和维护者证书，并发布 APK、包含 mihomo 子模块的源码包和 SHA256SUMS。签名材料通过本仓库的加密 Secrets 提供。
+### 上游同步和正式发布
+
+仓库每天计划在北京时间 05:27 [检查上游正式版](https://github.com/fengnanrui/Clash-Meta-Hotspot/actions/workflows/upstream.yml)，实际执行时间取决于 GitHub 的排队情况。只跟踪 Android 上游正式版。新版本先在 `codex/upstream-vX.Y.Z` 分支合并，保留本项目的工作流，自动将补丁版本和 Android versionCode 各加 1。通过热点、订阅重试和下载测试，完成 ARM64 构建、独立签名和校验后，才会更新主分支、创建版本标签并发布 APK、包含 mihomo 子模块的源码包及 SHA256SUMS。
+
+每个上游版本只自动尝试一次。合并冲突、测试失败或上传异常时保留对应分支和 Actions 日志，避免每天对同一版本重复报错。修复后可重跑失败任务。若需重新合并，先确认分支中没有待保留的修改，再移除对应检查分支并手动运行检查。若标签已创建但尚未发布，通过 **Release Hotspot APK** 指定已有标签补发。维护者也可在检查工作流中勾选 `release_main`，对已合入主分支的修复走同一套版本递增、测试和发布流程。签名材料仅通过仓库 Secrets 提供给独立签名步骤。
 
 同包名、同签名的旧 Hotspot 版可以直接覆盖安装。升级会沿用原配置、当前选中的配置与节点选择，安装前可自行备份。其他包名的 Clash 应用使用独立的数据目录。
 
@@ -62,7 +68,7 @@
 
 ## 下载与安装
 
-从本仓库 [Releases](https://github.com/fengnanrui/Clash-Meta-Hotspot/releases) 下载 `v1.6.0` 的 ARM64 APK。包名为 `com.github.metacubex.clash.hotspot`；本版仅发布 `arm64-v8a`。
+从本仓库 [Releases](https://github.com/fengnanrui/Clash-Meta-Hotspot/releases) 下载最新正式版 ARM64 APK。包名为 `com.github.metacubex.clash.hotspot`；本版仅发布 `arm64-v8a`。
 
 首次安装需要自行导入合法获得的订阅或配置。本项目不提供代理节点、账号、订阅服务或网络接入承诺。请保留原应用配置备份，两个应用的数据不会自动互通。系统同一时间通常只能使用一个 VPN 服务，使用本修改版前应停止其他 VPN 应用。
 
@@ -113,7 +119,7 @@ python3 -m unittest discover -s tests -v
 ./gradlew :app:assembleMetaRelease -PtargetAbis=arm64-v8a
 ```
 
-构建需要下载 Go/Maven 依赖和 geo 数据。仅在已准备好四个 geo 数据文件时，才可用 `-x :app:downloadGeoFiles` 跳过下载。版本显示为 1.6.0，内部 versionCode 保持递增以支持覆盖前期测试包。构建细节参见源代码，旧实验版说明仅作为历史记录。
+构建需要下载 Go/Maven 依赖和 geo 数据。仅在已准备好四个 geo 数据文件时，才可用 `-x :app:downloadGeoFiles` 跳过下载。应用版本与标签一致，内部 versionCode 保持递增以支持覆盖前期测试包。构建细节参见源代码，旧实验版说明仅作为历史记录。
 
 ## 许可证与再分发
 
