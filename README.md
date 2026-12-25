@@ -2,7 +2,7 @@
 
 基于 **MetaCubeX/ClashMetaForAndroid** 的非官方 Android 修改版，面向已 root 手机，研究将 Clash VPN 网络共享给手机热点连接设备的实现。项目名称为 `Clash-Meta-Hotspot`；应用安装名称为 **Clash Meta Hotspot**。
 
-当前项目版本：**1.7.0**。本项目版本独立于上游版本，1.0.0 并不代表上游 Clash Meta 的版本。
+当前项目版本：**1.7.1**。本项目版本独立于上游版本，1.0.0 并不代表上游 Clash Meta 的版本。
 
 ## 上游来源与致谢
 
@@ -10,7 +10,7 @@
 - Hotspot 1.6.0 已合入上游 [v2.11.38](https://github.com/MetaCubeX/ClashMetaForAndroid/releases/tag/v2.11.38)，对应提交 `da9ca8684a3e6e41598515491106ab4257adef4e`。
 - 此前已合入上游 [6e635124](https://github.com/MetaCubeX/ClashMetaForAndroid/commit/6e635124cc72f8c102b7e76d849c384deba28b3f)（2026-11-18）。开启「绕过私有网络」时，VPN 路由补入 `0.0.0.0/32`，供 Android 热点识别 VPN 上游。
 - 已发布的 v1.0.1 同步上游 `main`，提交 `215e017ae88ac2a1edf24fdb520512c1423c89f4`，对应上游 **2.11.37**，同步日期 2026-11-12。
-- 核心：[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)，子模块固定于 `af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0`。
+- 核心：[MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)，子模块固定于 `d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0`。
 - 项目历史中的 Clash for Android / Kr328 及其他原作者贡献、版权声明和许可证继续保留。
 - 原始上游 README 保存在 [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md)。第三方依赖以对应模块自带许可证为准。
 
@@ -107,7 +107,7 @@
 ```sh
 git clone --recurse-submodules https://github.com/fengnanrui/Clash-Meta-Hotspot.git
 cd Clash-Meta-Hotspot
-git checkout v1.7.0
+git checkout v1.7.1
 git submodule update --init --recursive
 ```
 
