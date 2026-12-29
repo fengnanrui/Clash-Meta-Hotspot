@@ -18,15 +18,23 @@ else
     [[ "$stable" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::warning::Unexpected upstream tag"; exit 0; }
     source="ClashMetaForAndroid $stable"
     echo "Upstream $stable checked at $(date -u)" >> "$GITHUB_STEP_SUMMARY"
-    branch="codex/upstream-$stable"
-    if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-        echo "$stable already attempted. Checking previous result."
-        resume_interrupted "refs/remotes/origin/$branch"
-        exit 0
-    fi
     previous=$(cat .github/upstream-version)
     if [[ "$(printf '%s\n' "$stable" "$previous" | sort -V | tail -1)" == "$previous" ]]; then
         echo "$stable already covered by $previous in main"
+        # A failed upload may follow the atomic push of main and tag.
+        if git tag --points-at HEAD | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            resume_interrupted HEAD
+        fi
+        exit 0
+    fi
+    # A repaired main gets a new candidate without rewriting the failed branch.
+    branch="codex/upstream-$stable-${base:0:12}"
+    ref="refs/remotes/origin/$branch"
+    if git show-ref --verify --quiet "$ref"; then
+        echo "$stable already attempted from $base"
+        if [[ "$(git rev-parse "$ref")" != "$base" ]]; then
+            resume_interrupted "$ref"
+        fi
         exit 0
     fi
     if ! retry_network git fetch --no-tags --no-recurse-submodules "https://github.com/$repo.git" "refs/tags/$stable"; then
